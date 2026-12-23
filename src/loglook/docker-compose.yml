@@ -1,0 +1,124 @@
+# ============================================================
+# Loglook 2026.11.27d for TOS 7 (#1073)
+# - Upstream: https://github.com/ccmpbll/loglook
+#   (MIT, see upstream-LICENSE.txt; gh API agrees,
+#   LICENSE text itself settles it).
+#   Image definition is the upstream repo itself (Dockerfile
+#   at the repo root; the upstream compose file is a
+#   syslog-only setup -- this package follows it: /logs,
+#   /config and /data only, no docker.sock).
+# - Image: ccmpbll/loglook:2026.11.27d on Docker Hub.
+#   Measured via the Hub + registry APIs on 2026-12-23: amd64
+#   68,337,181 B
+#   sha256:87359e26e5ba40590f6b082f1747aa2a00a60323dc23c4a1b70a10f82320f298,
+#   arm64 68,332,197 B
+#   sha256:26da0c9479bb493fffd3c97b43fac121e404f07587b6a040fdc3432656fce087;
+#   manifest index sha256:517d53fcb2294969f0d2a511b158c791203915e3ccc2db8ed0271da9c14ca8fc.
+#   The version tag 2026.11.27d is pinned; latest is prohibited.
+#   The image is the author's own build: the upstream
+#   .github/workflows/docker.yml builds linux/amd64,linux/arm64
+#   on tag push and pushes ccmpbll/loglook:<tag> (VERSION
+#   build-arg = tag name), and creates the matching GitHub
+#   release 2026.11.27d.
+# - License: MIT (LICENSE, 1,064 B,
+#   sha256 01aa2aae92d978f21a34b8e8f1cc725b6dee5ada3adc023d2f7ad4eeb5d5094b;
+#   Copyright (c) 2026 ccmpbll).
+# - Single container, one published port: Web UI + read-only
+#   JSON API on 8000 inside, 19688 on the NAS (the x-app-meta
+#   web port). Plain HTTP, no TLS. SQLite (loglook.db) and the
+#   session key (secret_key, mode 600) in /data, device names
+#   and timezone in /config/sources.yml, syslog files in /logs
+#   (read-only). No external DB or service.
+# - Non-root: the image has no USER declaration (image default
+#   is root), so the compose file sets user "1000:1000".
+#   The stock CMD (uvicorn app.main:app --host 0.0.0.0
+#   --port 8000) runs unchanged: the app writes only to /data
+#   (loglook.db, secret_key) and /config/sources.yml, reads
+#   /logs read-only, and never touches /proc, /sys or the
+#   Docker socket (all confirmed from the upstream source).
+#   No wrapper is used. The D18 residual risk (review lab
+#   creating appdata root-owned, so /data is not writable
+#   for uid 1000) is the same shape as solidping #1072 --
+#   the process dies at startup with "Permission denied:
+#   '/data/secret_key'" and the package relies on the TOS
+#   installer's chown (Loki #107 precedent). A wrapper is
+#   technically possible (python:3.12-slim has a shell) but
+#   was judged unnecessary; see
+#   research/terramaster-apps-1073.md section 4.
+# - Auth (S4): there are NO fixed default credentials.
+#   First run shows /setup, where the admin account is
+#   created (username + password of 8 characters or more,
+#   bcrypt hash in /data/loglook.db). Logins pause briefly
+#   after 10 wrong passwords in 10 minutes. API tokens are
+#   read-only bearer tokens (hash only stored, shown once).
+#   LOGLOOK_SECRET_KEY is NOT set in this package (F10):
+#   the session key is generated on first start and kept in
+#   /data/secret_key (mode 600). LAN-only use; put a reverse
+#   proxy with authentication in front before exposing it
+#   beyond your LAN. Disclosed in all 26 langs.
+# - Telemetry (C8): none. No PostHog, Sentry, OpenTelemetry,
+#   analytics or update check anywhere in the upstream
+#   source (grep-verified); the only network client in the
+#   code is the Docker API client, and it is switched off
+#   here with LOGLOOK_DOCKER_URL=off. The server only
+#   listens on 8000 and reads syslog files from the mounted
+#   /logs folder.
+# - Docker integration is OFF by design: no socket mount,
+#   LOGLOOK_DOCKER_URL=off, so container logs never appear
+#   as sources. Syslog only, matching the upstream compose
+#   file. The /logs folder is an empty appdata folder by
+#   default: drop syslog-<ip>.log files (with rotated .1,
+#   .2 copies) there, or point a syslog server at it. With
+#   no files the viewer is empty but the app runs normally
+#   (/v1/health answers "ok").
+# - /tmp is intentionally NOT bind-mounted: the image's own
+#   /tmp stays as it is (the app writes nothing there).
+# - Healthcheck: the image ships a HEALTHCHECK (Python
+#   urllib probing its own /healthz over loopback:
+#   30s/5s/10s). The compose healthcheck repeats the same
+#   probe with the same values. No exemption is needed:
+#   Python itself is the probe tool.
+# ============================================================
+version: "3.8"
+
+services:
+  __APP_ID__:
+    image: ccmpbll/loglook:2026.11.27d
+    container_name: __APP_ID__
+    restart: unless-stopped
+    user: "1000:1000"
+    environment:
+      - TZ=UTC
+      - LOGLOOK_DOCKER_URL=off
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/logs:/logs:ro
+      - /Volume1/DockerAppData/__APP_ID__/config:/config
+      - /Volume1/DockerAppData/__APP_ID__/data:/data
+    ports:
+      - "19688:8000"
+    # No entrypoint override: the stock CMD
+    # ["uvicorn", "app.main:app", "--host", "0.0.0.0",
+    # "--port", "8000"] runs unchanged. The app writes only
+    # to /data and /config (see the header comment); the
+    # D18 residual risk is documented in
+    # research/terramaster-apps-1073.md section 4 (the
+    # process dies at startup with "Permission denied:
+    # '/data/secret_key'" when /data is not writable, and
+    # the package relies on the TOS installer's chown,
+    # Loki #107 precedent).
+    # Healthcheck: same probe as the image's built-in
+    # HEALTHCHECK (Python urllib calling /healthz over
+    # loopback, 30s/5s/10s). /healthz needs no token and
+    # returns {"status": "ok"}. No exemption is needed:
+    # Python itself is the probe tool.
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4)\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+x-app-meta:
+  web:
+    port: 19688
+    protocol: http
